@@ -31,8 +31,9 @@ COPY . .
 # 将 nltk_data, G2PWModel, pretrained_models 从 assets 目录链接到正确的位置
 RUN ln -s /app/assets/nltk_data /venv/nltk_data && \
     ln -s /app/assets/G2PWModel /app/GPT_SoVITS/text/G2PWModel && \
-    ln -s /app/assets/pretrained_models /app/pretrained_models
+    ln -s /app/assets/pretrained_models /app/pretrained_models && \
+    chmod +x /app/docker/entrypoint.sh
 
 EXPOSE 8000
 
-CMD ["python", "api_server.py"]
+ENTRYPOINT ["/app/docker/entrypoint.sh"]

@@ -111,6 +111,7 @@ async def text_to_speech(request: SpeechRequest):
     
     speed = request.speed if request.speed is not None else defaults.get("speed", 1.0)
     top_k = request.top_k if request.top_k is not None else defaults.get("top_k", 15)
+    top_p = request.top_p if request.top_p is not None else defaults.get("top_p", 1.0)
     temperature = request.temperature if request.temperature is not None else defaults.get("temperature", 1.0)
     pause_length = request.pause_length if request.pause_length is not None else defaults.get("pause_length", 0.3)
     noise_scale = request.noise_scale if request.noise_scale is not None else defaults.get("noise_scale", 0.35)
@@ -138,7 +139,7 @@ async def text_to_speech(request: SpeechRequest):
             # Use infer_stream for ONNX
             gen = engine.infer_stream(
                 ref_wav_path=abs_ref_audio, prompt_text=ref_text, prompt_lang=ref_lang,
-                text=request.input, text_lang=request.text_lang, top_k=top_k,
+                text=request.input, text_lang=request.text_lang, top_k=top_k, top_p=top_p,
                 temperature=temperature, speed=speed, chunk_length=request.chunk_length,
                 noise_scale=noise_scale, pause_length=pause_length
             )

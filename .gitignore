@@ -8,3 +8,4 @@
 /pretrained_models
 /onnx_export/
 /assets
+__pycache__

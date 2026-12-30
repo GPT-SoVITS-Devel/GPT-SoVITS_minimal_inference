@@ -165,7 +165,7 @@ python onnx2trt.py --help
 
 ## 🐳 Docker 部署
 
-> ⚠️ **注意**：当前 Docker 部署仅支持基于 PyTorch 的 API 服务。
+> ℹ️ **说明**：GPU 预构建镜像同时支持 PyTorch / ONNX / TensorRT 三种 API 服务（默认启动 PyTorch 版，设置环境变量 `API_SERVER=onnx` 或 `API_SERVER=trt` 切换）；CPU 镜像支持 PyTorch 与 ONNX。无需单独的 TRT 镜像。
 
 使用预构建的 Docker 镜像快速部署（支持 GPU / CPU）。
 
@@ -208,6 +208,103 @@ docker run -d \
   ghcr.io/stonebeta/GPT-SoVITS_minimal_inference:latest-cpu
 ```
 
+##### ONNX（GPU / CPU 通用）
+
+ONNX 推理需要预先导出好的 ONNX 模型目录（参见上文“导出模型”），将其挂载到容器内，并在 `voices.json` 中为对应音色配置 `onnx_path`：
+
+``` bash
+# GPU（容器内检测到 CUDA 时自动使用 CUDAExecutionProvider）
+docker run -d \
+  --gpus all \
+  -e API_SERVER=onnx \
+  -p 8000:8000 \
+  -v /path/to/host/config:/app/config \
+  -v /path/to/host/onnx_export:/app/onnx_export \
+  -v /path/to/host/models:/path/to/models \
+  ghcr.io/stonebeta/GPT-SoVITS_minimal_inference:latest
+
+# CPU
+docker run -d \
+  -e API_SERVER=onnx \
+  -p 8000:8000 \
+  -v /path/to/host/config:/app/config \
+  -v /path/to/host/onnx_export:/app/onnx_export \
+  -v /path/to/host/models:/path/to/models \
+  ghcr.io/stonebeta/GPT-SoVITS_minimal_inference:latest-cpu
+```
+
+| 环境变量       | 默认值   | 说明                                                                 |
+|------------|-------|--------------------------------------------------------------------|
+| `API_SERVER` | `pytorch` | `pytorch` 启动 `api_server.py`，`onnx` 启动 `api_server_onnx.py`，`trt` 启动 `api_server_trt.py` |
+| `ONNX_DEVICE` | 自动检测  | ONNX 推理设备：`cpu` 或 `cuda`；未设置时根据容器内 CUDA 是否可用自动选择                 |
+
+> 提示：容器内 ONNX / TRT 服务同样监听 8000 端口（如需修改可在启动命令后追加 `--port <端口>`）。导出的 ONNX 模型与硬件无关，一次导出即可在 CPU / GPU 镜像间通用。
+
+##### TensorRT（仅 NVIDIA GPU）
+
+GPU 镜像已包含 TensorRT 10.14.1 运行库、`trtexec`、builder resource 与 Python 绑定（CUDA 13.0，需 NVIDIA 驱动 >= 580，支持 Turing ~ Blackwell：sm_75/80/86/89/90/100/103/120；构建时从 `nvcr.io/nvidia/tensorrt:25.11-py3` 复制，不保留完整 CUDA toolkit）。设置 `API_SERVER=trt` 启动 TRT API：
+
+``` bash
+docker run -d \
+  --gpus all \
+  -e API_SERVER=trt \
+  -p 8000:8000 \
+  -v /path/to/host/config:/app/config \
+  -v /path/to/host/onnx_export:/app/onnx_export \
+  -v /path/to/host/models:/path/to/models \
+  ghcr.io/stonebeta/GPT-SoVITS_minimal_inference:latest
+```
+
+`voices.json` 中对应音色需要配置 `trt_path` 指向 TensorRT 引擎目录（见下方“转换 TensorRT 引擎”）。TensorRT 引擎与 GPU 架构、CUDA 和 TensorRT 版本绑定，建议在目标 GPU 机器上编译。
+
+##### 转换 ONNX 模型（一次性任务）
+
+镜像已内置 hubert / bert / sv 基础模型与转换依赖，无需在宿主机安装 PyTorch。直接运行脚本即可交互式完成（依次输入镜像、GPT / SoVITS 权重、输出目录，以及 max_len、是否转 FP16、是否启用精度校验；每项都会显示用途说明、可选项和默认值）：
+
+``` bash
+./docker/convert_onnx.sh
+```
+
+也可以直接传参：
+
+``` bash
+# 导出 FP32 ONNX
+./docker/convert_onnx.sh \
+  --gpt /path/to/GPT_weights_v2ProPlus/xxx.ckpt \
+  --sovits /path/to/SoVITS_weights_v2ProPlus/xxx.pth \
+  --output /path/to/onnx_export/my_voice
+
+# 导出并转换为 FP16（输出目录直接得到 FP16 模型）
+./docker/convert_onnx.sh \
+  --gpt /path/to/GPT_weights_v2ProPlus/xxx.ckpt \
+  --sovits /path/to/SoVITS_weights_v2ProPlus/xxx.pth \
+  --output /path/to/onnx_export/my_voice_fp16 \
+  --fp16
+```
+
+可选参数：`--max_len`（默认 1000）、`--image`（默认 `ghcr.io/stonebeta/GPT-SoVITS_minimal_inference:latest-cpu`）、`--validate`（启用导出精度校验），`--help` 查看全部说明。
+
+> 说明：脚本会自动处理路径挂载（权重只读、输出目录属主调整为当前用户），导出固定使用 CPU，CPU / GPU 镜像均可（`--image` 可切换）。转换完成后按上文 ONNX 方式挂载输出目录，并在 `voices.json` 中配置 `onnx_path` 即可启动。
+
+##### 转换 TensorRT 引擎（一次性任务，需 NVIDIA GPU）
+
+先按上文导出 ONNX，再将其编译为 TensorRT engine（容器以 `--gpus all` 启动，需在目标 GPU 上编译）：
+
+``` bash
+# 交互式：依次输入镜像、ONNX 目录、输出目录，以及
+# precision / shape_profile / workspace / opt_level（每项均显示用途说明与默认值）
+./docker/convert_trt.sh
+
+# 或直接传参
+./docker/convert_trt.sh \
+  --input /path/to/onnx_export/my_voice_fp16 \
+  --output /path/to/onnx_export/my_voice_trt
+```
+
+可选参数：`--precision`（`auto`/`fp16`/`int8`/`fp8`，默认 `auto`）、`--shape_profile`（`auto`/`small`/`fitted`/`medium`/`large`，默认 `fitted`）、`--workspace`（默认 2048 MB）、`--opt_level`、`--image`（默认 `ghcr.io/stonebeta/GPT-SoVITS_minimal_inference:latest`；使用本地构建的镜像可传 `gpt-sovits-gpu:latest`），`--help` 查看全部说明。
+
+> 说明：脚本会自动挂载 ONNX 目录（只读）与引擎输出目录，并将产物属主调整为当前用户。编译完成后将输出目录挂载到 `/app/onnx_export`，在 `voices.json` 中配置 `trt_path` 后用 GPU 镜像（`API_SERVER=trt`）启动即可。TensorRT 引擎与 GPU 架构、CUDA 和 TensorRT 版本绑定，换硬件或升级环境后需重新编译。
+
 ------------------------------------------------------------------------
 
 ### 🛠️ 本地构建
@@ -224,12 +321,14 @@ chmod +x prepare_assets.sh
 #### 2. 构建镜像
 
 ``` bash
-# GPU 镜像
+# GPU 镜像（含 PyTorch / ONNX / TensorRT 支持）
 docker build -f docker/Dockerfile -t gpt-sovits-gpu:latest .
 
 # CPU 镜像
 docker build -f docker/Dockerfile-cpu -t gpt-sovits-cpu:latest .
 ```
+
+> 说明：GPU 镜像采用多阶段构建，运行镜像基于 `python:3.11-slim-bookworm`，仅从 `nvcr.io/nvidia/tensorrt:25.11-py3` 复制 TensorRT 10.14.1 运行库、`trtexec`、builder resource 与 Python 绑定；构建时会拉取一次 NGC 镜像作为文件来源（不进入最终镜像）。
 
 ---
 

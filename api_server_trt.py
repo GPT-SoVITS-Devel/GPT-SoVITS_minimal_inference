@@ -23,7 +23,8 @@ sys.path.append(cwd)
 sys.path.append(os.path.join(cwd, "GPT_SoVITS"))
 
 try:
-    from run_trt_inference import GPTSoVITS_TRT_Inference, split_text, spectrogram_torch
+    from run_trt_inference import GPTSoVITS_TRT_Inference, split_text
+    from GPT_SoVITS.module.mel_processing import spectrogram_torch
     import librosa
 except ImportError:
     logger.error("Failed to import GPTSoVITS_TRT_Inference. Ensure run_trt_inference.py exists and dependencies are installed.")
@@ -67,7 +68,9 @@ class GPTSoVITS_TRT_Streaming_Inference(GPTSoVITS_TRT_Inference):
                                      center=False).to(self.device).to(self.precision)
 
             wav16k_sv, _ = librosa.load(ref_wav_path, sr=16000)
-            sv_emb = self.sv_model.compute_embedding3(torch.from_numpy(wav16k_sv).to(self.device)[None, :]).detach()
+            sv_emb = self.model_sv_embedding(
+                {"audio": torch.from_numpy(wav16k_sv)[None, :].to(self.device).to(self.precision)}
+            )["sv_embedding"]
             
             sv_size = 20480 if "Pro" in self.version else 512
             if sv_emb.shape[-1] != sv_size:
@@ -152,7 +155,8 @@ class GPTSoVITS_TRT_Streaming_Inference(GPTSoVITS_TRT_Inference):
                     audio = self.model_sovits(sovits_inputs)["audio"].flatten()
                     
                     # 动态计算每个token对应的实际样本数，以消除模型内部Padding或舍入导致的累计漂移(有一定效果)
-                    actual_samples_per_token = audio.shape[0] / full_sem.shape[1]
+                    # full_sem is [B, 1, T], so token count is the last dimension
+                    actual_samples_per_token = audio.shape[0] / full_sem.shape[-1]
                     h_count = hist[:, -h_len:].shape[1] if hist is not None else 0
                     c_count = chunk_tokens.shape[1]
                     
@@ -204,8 +208,10 @@ class GPTSoVITS_TRT_Streaming_Inference(GPTSoVITS_TRT_Inference):
                         audio_data = decode_chunk(curr, history_tokens, chunk_queue[0])
                         
                         if prev_fade_out is not None:
-                            fade_in = np.linspace(0, 1, fade_len)
-                            audio_data[:fade_len] = audio_data[:fade_len] * fade_in + prev_fade_out * (1 - fade_in)
+                            fade_n = min(fade_len, len(audio_data), len(prev_fade_out))
+                            if fade_n > 0:
+                                fade_in = np.linspace(0, 1, fade_n)
+                                audio_data[:fade_n] = audio_data[:fade_n] * fade_in + prev_fade_out[-fade_n:] * (1 - fade_in)
                         
                         prev_fade_out = audio_data[-fade_len:]
                         yield audio_data[:-fade_len]
@@ -220,8 +226,10 @@ class GPTSoVITS_TRT_Streaming_Inference(GPTSoVITS_TRT_Inference):
                     audio_data = decode_chunk(curr, history_tokens, next_chunk)
                     
                     if prev_fade_out is not None:
-                        fade_in = np.linspace(0, 1, fade_len)
-                        audio_data[:fade_len] = audio_data[:fade_len] * fade_in + prev_fade_out * (1 - fade_in)
+                        fade_n = min(fade_len, len(audio_data), len(prev_fade_out))
+                        if fade_n > 0:
+                            fade_in = np.linspace(0, 1, fade_n)
+                            audio_data[:fade_n] = audio_data[:fade_n] * fade_in + prev_fade_out[-fade_n:] * (1 - fade_in)
                     
                     if next_chunk is not None:
                         yield audio_data[:-fade_len]

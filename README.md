@@ -169,7 +169,7 @@ If you're tired of staring at the terminal or want your backend to talk to this 
 
 ## 🐳 Docker Deployment
 
-> ⚠️ **Note**: Docker deployment currently supports only the PyTorch-based API servicey.
+> ℹ️ **Note**: The pre-built GPU image supports PyTorch / ONNX / TensorRT API services (the PyTorch server is used by default; set `API_SERVER=onnx` or `API_SERVER=trt` to switch). The CPU image supports PyTorch and ONNX. No separate TRT image is needed.
 
 Deploy quickly using pre-built Docker images (GPU / CPU supported).
 
@@ -212,6 +212,103 @@ docker run -d \
   ghcr.io/stonebeta/GPT-SoVITS_minimal_inference:latest-cpu
 ```
 
+##### ONNX (GPU / CPU)
+
+ONNX inference requires a pre-exported ONNX model directory (see "Export Model" above). Mount it into the container and set `onnx_path` for the voice in `voices.json`:
+
+```bash
+# GPU (automatically uses CUDAExecutionProvider when CUDA is available in the container)
+docker run -d \
+  --gpus all \
+  -e API_SERVER=onnx \
+  -p 8000:8000 \
+  -v /path/to/host/config:/app/config \
+  -v /path/to/host/onnx_export:/app/onnx_export \
+  -v /path/to/host/models:/path/to/models \
+  ghcr.io/stonebeta/GPT-SoVITS_minimal_inference:latest
+
+# CPU
+docker run -d \
+  -e API_SERVER=onnx \
+  -p 8000:8000 \
+  -v /path/to/host/config:/app/config \
+  -v /path/to/host/onnx_export:/app/onnx_export \
+  -v /path/to/host/models:/path/to/models \
+  ghcr.io/stonebeta/GPT-SoVITS_minimal_inference:latest-cpu
+```
+
+| Environment Variable | Default     | Description                                                                                 |
+|----------------------|-------------|---------------------------------------------------------------------------------------------|
+| `API_SERVER`         | `pytorch` | `pytorch` launches `api_server.py`, `onnx` launches `api_server_onnx.py`, `trt` launches `api_server_trt.py` |
+| `ONNX_DEVICE`        | auto-detect | ONNX device: `cpu` or `cuda`; when unset, chosen automatically based on CUDA availability   |
+
+> Tip: ONNX / TRT servers inside the container also listen on port 8000 (append `--port <port>` to override). Exported ONNX models are hardware-agnostic, so a single export works across both CPU and GPU images.
+
+##### TensorRT (NVIDIA GPU only)
+
+The GPU image already includes the TensorRT 10.14.1 runtime libraries, `trtexec`, builder resource and Python bindings (CUDA 13.0, requires NVIDIA driver >= 580, supports Turing through Blackwell: sm_75/80/86/89/90/100/103/120; copied from `nvcr.io/nvidia/tensorrt:25.11-py3` at build time without keeping the full CUDA toolkit). Set `API_SERVER=trt` to start the TRT API:
+
+```bash
+docker run -d \
+  --gpus all \
+  -e API_SERVER=trt \
+  -p 8000:8000 \
+  -v /path/to/host/config:/app/config \
+  -v /path/to/host/onnx_export:/app/onnx_export \
+  -v /path/to/host/models:/path/to/models \
+  ghcr.io/stonebeta/GPT-SoVITS_minimal_inference:latest
+```
+
+Set `trt_path` for the voice in `voices.json` to the TensorRT engine directory (see "Convert to TensorRT Engines" below). TensorRT engines are tied to the GPU architecture, CUDA and TensorRT versions, so compile them on the target GPU machine.
+
+##### Convert ONNX Models (One-off)
+
+The image bundles the hubert / bert / sv base models and all conversion dependencies, so no host PyTorch setup is needed. Run the script interactively (prompts for image, GPT / SoVITS checkpoints, output directory, plus max_len, FP16 and accuracy validation; each option shows its purpose, choices and default):
+
+```bash
+./docker/convert_onnx.sh
+```
+
+Or pass arguments directly:
+
+```bash
+# Export FP32 ONNX
+./docker/convert_onnx.sh \
+  --gpt /path/to/GPT_weights_v2ProPlus/xxx.ckpt \
+  --sovits /path/to/SoVITS_weights_v2ProPlus/xxx.pth \
+  --output /path/to/onnx_export/my_voice
+
+# Export and convert to FP16 (the output directory contains the FP16 models)
+./docker/convert_onnx.sh \
+  --gpt /path/to/GPT_weights_v2ProPlus/xxx.ckpt \
+  --sovits /path/to/SoVITS_weights_v2ProPlus/xxx.pth \
+  --output /path/to/onnx_export/my_voice_fp16 \
+  --fp16
+```
+
+Optional flags: `--max_len` (default 1000), `--image` (default `ghcr.io/stonebeta/GPT-SoVITS_minimal_inference:latest-cpu`), `--validate` (enable export accuracy validation), and `--help` for the full usage.
+
+> Note: The script handles bind mounts (weights read-only, output ownership set to the current user). Export runs on CPU, so either image works (`--image` to switch). After conversion, mount the output directory as described in the ONNX section above and set `onnx_path` in `voices.json`.
+
+##### Convert to TensorRT Engines (One-off, NVIDIA GPU required)
+
+After exporting ONNX as above, compile it to TensorRT engines (the container runs with `--gpus all` and must build on the target GPU):
+
+```bash
+# Interactive: prompts for image, ONNX directory, output directory, and
+# precision / shape_profile / workspace / opt_level (each with explanation and default)
+./docker/convert_trt.sh
+
+# Or pass arguments directly
+./docker/convert_trt.sh \
+  --input /path/to/onnx_export/my_voice_fp16 \
+  --output /path/to/onnx_export/my_voice_trt
+```
+
+Optional flags: `--precision` (`auto`/`fp16`/`int8`/`fp8`, default `auto`), `--shape_profile` (`auto`/`small`/`fitted`/`medium`/`large`, default `fitted`), `--workspace` (default 2048 MB), `--opt_level`, `--image` (default `ghcr.io/stonebeta/GPT-SoVITS_minimal_inference:latest`; pass `gpt-sovits-gpu:latest` for a locally built image), and `--help` for the full usage.
+
+> Note: The script mounts the ONNX directory read-only and the engine output directory read-write, and adjusts output ownership to the current user. After compilation, mount the output directory at `/app/onnx_export`, set `trt_path` in `voices.json`, and start the GPU image with `API_SERVER=trt`. TensorRT engines are tied to the GPU architecture, CUDA and TensorRT versions; recompile when hardware or environment changes.
+
 ---
 
 ### 🛠️ Build Locally
@@ -228,12 +325,14 @@ chmod +x prepare_assets.sh
 #### 2. Build Image
 
 ```bash
-# GPU image
+# GPU image (supports PyTorch / ONNX / TensorRT)
 docker build -f docker/Dockerfile -t gpt-sovits-gpu:latest .
 
 # CPU image
 docker build -f docker/Dockerfile-cpu -t gpt-sovits-cpu:latest .
 ```
+
+> Note: The GPU image is built in multiple stages on top of `python:3.11-slim-bookworm`, copying only the TensorRT 10.14.1 runtime libraries, `trtexec`, builder resource and Python bindings from `nvcr.io/nvidia/tensorrt:25.11-py3`. The NGC image is pulled once at build time as the file source (it does not end up in the final image).
 
 ---
 

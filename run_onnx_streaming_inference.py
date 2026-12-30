@@ -45,11 +45,22 @@ def split_text(text):
         merged.append(current)
     return merged
 
-def sample_topk(topk_values, topk_indices, temperature=1.0):
-    if temperature != 1.0:
-        topk_values = topk_values / temperature
-    topk_values = topk_values - np.max(topk_values, axis=-1, keepdims=True)
-    probs = np.exp(topk_values)
+def sample_topk(topk_values, topk_indices, temperature=1.0, top_p=1.0, top_k=None):
+    # topk_values/topk_indices come from torch.topk (top-50, sorted descending); filters run over those candidates
+    keep = np.ones(topk_values.shape, dtype=bool)
+    if top_p < 1.0:
+        probs = np.exp(topk_values - np.max(topk_values, axis=-1, keepdims=True))
+        probs /= np.sum(probs, axis=-1, keepdims=True)
+        remove = np.cumsum(probs, axis=-1) > top_p
+        remove[..., 1:] = remove[..., :-1].copy()
+        remove[..., 0] = False
+        keep &= ~remove
+    if top_k is not None and top_k > 0:
+        keep[..., int(min(top_k, topk_values.shape[-1])):] = False
+    logits = topk_values / temperature if temperature != 1.0 else topk_values
+    logits = np.where(keep, logits, -np.inf)
+    logits = logits - np.max(logits, axis=-1, keepdims=True)
+    probs = np.exp(logits)
     probs /= np.sum(probs, axis=-1, keepdims=True)
     samples = []
     for i in range(probs.shape[0]):
@@ -311,7 +322,7 @@ class GPTSoVITS_ONNX_Streaming_Inference:
         return onnxruntime.OrtValue.ortvalue_from_numpy(data, "cuda", 0)
 
     def infer_stream(self, ref_wav_path, prompt_text, prompt_lang, text, text_lang,
-                     top_k=15, temperature=1.0, noise_scale=0.35, speed=1.0, chunk_length=24, pause_length=0.3):
+                     top_k=15, top_p=1.0, temperature=1.0, noise_scale=0.35, speed=1.0, chunk_length=24, pause_length=0.3):
         
         t_ref_audio = 0.0
         t_text_proc = 0.0
@@ -380,7 +391,7 @@ class GPTSoVITS_ONNX_Streaming_Inference:
             })
             t_gpt_enc += time.perf_counter() - t_start
             
-            current_token = sample_topk(topk_v, topk_i, temperature=temperature)
+            current_token = sample_topk(topk_v, topk_i, temperature=temperature, top_p=top_p, top_k=top_k)
             tokens = [current_token]
             
             # IO Binding setup for step
@@ -436,7 +447,7 @@ class GPTSoVITS_ONNX_Streaming_Inference:
                 
                 self.sess_gpt_step.run_with_iobinding(io_binding)
                 outputs = io_binding.get_outputs()
-                current_token = sample_topk(outputs[0].numpy(), outputs[1].numpy(), temperature=temperature)
+                current_token = sample_topk(outputs[0].numpy(), outputs[1].numpy(), temperature=temperature, top_p=top_p, top_k=top_k)
                 
                 if current_token[0, 0] == 1024: break
                 tokens.append(current_token)
