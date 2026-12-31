@@ -25,7 +25,7 @@ Required:
   --output PATH         Output directory for compiled .engine files
 
 Options:
-  --precision MODE      auto | fp16 | int8 | fp8 (default: auto)
+  --precision MODE      auto | fp32 | fp16 | int8 | fp8 (default: auto)
   --shape_profile NAME  auto | small | fitted | medium | large (default: fitted)
   --workspace MB        Workspace size in MB (default: 2048)
   --opt_level N         TRT builder optimization level 0-5 (default: TRT default)
@@ -95,6 +95,7 @@ if [[ $# -eq 0 ]]; then
     echo "  用途：控制 TensorRT 引擎使用的精度，影响速度、显存占用和音质。"
     echo "  可选："
     echo "    auto  （默认）自动选择：含 QDQ 量化节点的模型用 FP16+INT8，否则 FP16（推荐）"
+    echo "    fp32  不启用 --fp16：按 ONNX 图精度编译（FP32 ONNX 时为纯 FP32，音质最好、速度略慢/显存略高）"
     echo "    fp16  强制使用 FP16（精度与速度平衡，推荐）"
     echo "    int8  对含 QDQ 节点的模型启用 FP16+INT8，否则 FP16（需先量化，可能影响音质）"
     echo "    fp8   FP16+FP8（需要 Ada/Hopper/Blackwell，CC >= 8.9；不支持时自动回退）"
@@ -102,8 +103,8 @@ if [[ $# -eq 0 ]]; then
         read -rp "请输入 precision [auto]: " precision_reply
         PRECISION="${precision_reply:-auto}"
         case "$PRECISION" in
-            auto|fp16|int8|fp8) break ;;
-            *) echo "可选值: auto | fp16 | int8 | fp8，请重新输入。" ;;
+            auto|fp32|fp16|int8|fp8) break ;;
+            *) echo "可选值: auto | fp32 | fp16 | int8 | fp8，请重新输入。" ;;
         esac
     done
 
@@ -148,6 +149,7 @@ if [[ $# -eq 0 ]]; then
     echo "  用途：控制 TensorRT Builder 的优化力度。"
     echo "  设置：留空使用 TensorRT 默认（约 3）；数值越低构建越快、构建显存越少，运行时性能可能略差；"
     echo "        数值越高构建越慢，可能获得更好性能；显存紧张可设 2。"
+    echo "        注意：过高的等级（如 5）更容易触发 TensorRT 优化 bug（Myelin 断言/段错误），遇到编译失败建议降到 1~2。"
     while true; do
         read -rp "请输入 opt_level (0-5，回车使用默认): " opt_reply
         if [[ -z "$opt_reply" ]]; then

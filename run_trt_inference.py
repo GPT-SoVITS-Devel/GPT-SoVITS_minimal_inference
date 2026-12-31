@@ -48,25 +48,23 @@ def split_text(text):
 # Global TRT Logger
 TRT_LOGGER = trt.Logger(trt.Logger.WARNING)
 
-def sample_topk(topk_values, topk_indices, temperature=1.0):
-    # Support both CPU and GPU tensors
-    device = topk_values.device
-    if temperature != 1.0:
-        topk_values = topk_values / temperature
-    
-    # Softmax over top-k
-    probs = torch.softmax(topk_values, dim=-1)
-    
-    # Sample using multinomial
-    # For small sizes (K=50), CPU is often faster on Windows due to launch overhead
-    if device.type == "cuda":
-        # Multinomial is a sync point anyway if we inspect it
-        indices_of_indices = torch.multinomial(probs, num_samples=1)
-    else:
-        indices_of_indices = torch.multinomial(probs, num_samples=1)
-        
+def sample_topk(topk_values, topk_indices, temperature=1.0, top_p=1.0, top_k=None):
+    # topk_values/topk_indices come from torch.topk (sorted descending by logit)
+    keep = torch.ones_like(topk_values, dtype=torch.bool)
+    if top_p < 1.0:
+        probs = torch.softmax(topk_values, dim=-1)
+        remove = torch.cumsum(probs, dim=-1) > top_p
+        remove[..., 1:] = remove[..., :-1].clone()
+        remove[..., 0] = False
+        keep &= ~remove
+    if top_k is not None and top_k > 0:
+        keep[..., int(min(top_k, topk_values.shape[-1])):] = False
+
+    logits = topk_values / temperature if temperature != 1.0 else topk_values
+    logits = torch.where(keep, logits, torch.full_like(logits, float("-inf")))
+    probs = torch.softmax(logits, dim=-1)
+    indices_of_indices = torch.multinomial(probs, num_samples=1)
     samples = torch.gather(topk_indices, -1, indices_of_indices)
-    
     return samples
 
 def trt_dtype_to_torch(trt_dtype):
@@ -382,7 +380,7 @@ class GPTSoVITS_TRT_Inference:
         return phone_level_feature.T
 
     def get_bert_inf(self, phones, word2ph, norm_text, language):
-        language = language.replace("all_", "")
+        language = (language or "zh").replace("all_", "")
         if language == "zh":
             bert = self.get_bert_feature(norm_text, word2ph, language)
         else:
@@ -395,6 +393,8 @@ class GPTSoVITS_TRT_Inference:
 
     def get_phones_and_bert(self, text, language, version, default_lang=None):
         import re
+        if language is None:
+            language = "auto"
         text = re.sub(r' {2,}', ' ', text)
         textlist = []
         langlist = []
@@ -420,14 +420,14 @@ class GPTSoVITS_TRT_Inference:
             langlist.append("en")
             textlist.append(text)
         elif language == "auto":
-            for tmp in LangSegmenter.getTexts(text, default_lang=default_lang):
-                langlist.append(tmp["lang"])
+            for tmp in LangSegmenter.getTexts(text, default_lang=default_lang or "zh"):
+                langlist.append(tmp["lang"] or default_lang or "zh")
                 textlist.append(tmp["text"])
         elif language == "auto_yue":
-            for tmp in LangSegmenter.getTexts(text, default_lang=default_lang):
+            for tmp in LangSegmenter.getTexts(text, default_lang=default_lang or "zh"):
                 if tmp["lang"] == "zh":
                     tmp["lang"] = "yue"
-                langlist.append(tmp["lang"])
+                langlist.append(tmp["lang"] or default_lang or "yue")
                 textlist.append(tmp["text"])
         else:
             for tmp in LangSegmenter.getTexts(text):
@@ -460,7 +460,7 @@ class GPTSoVITS_TRT_Inference:
         return phones, bert.to(self.precision), norm_text
 
     def infer(self, ref_wav_path, prompt_text, prompt_lang, text, text_lang,
-              top_k=5, temperature=1.0, noise_scale=0.5, speed=1.0, output_path="out.wav", pause_length=0.3):
+              top_k=5, top_p=1.0, temperature=1.0, noise_scale=0.5, speed=1.0, output_path="out.wav", pause_length=0.3):
 
         # Timers
         t_ref_audio = 0.0
@@ -559,7 +559,7 @@ class GPTSoVITS_TRT_Inference:
                 x_len = gpt_enc_out["x_len"]
                 y_len = gpt_enc_out["y_len"]
 
-                current_samples = sample_topk(topk_values, topk_indices, temperature=temperature).to(self.device)
+                current_samples = sample_topk(topk_values, topk_indices, temperature=temperature, top_p=top_p, top_k=top_k).to(self.device)
                 prompt_semantic_gpu = prompt_semantic.to(self.device)
                 decoded_semantic_list = [prompt_semantic_gpu, current_samples]
 
@@ -599,10 +599,7 @@ class GPTSoVITS_TRT_Inference:
                     }, outputs=step_outputs, sync=False)
                     
                     topk_v, topk_i = step_out["topk_values"].detach().cpu(), step_out["topk_indices"].detach().cpu()
-                    if temperature != 1.0: topk_v = topk_v / temperature
-                    probs = torch.softmax(topk_v, dim=-1)
-                    indices_of_indices = torch.multinomial(probs, num_samples=1)
-                    current_samples = torch.gather(topk_i, -1, indices_of_indices).to(self.device)
+                    current_samples = sample_topk(topk_v, topk_i, temperature=temperature, top_p=top_p, top_k=top_k).to(self.device)
                     
                     decoded_semantic_list.append(current_samples)
                     seg_steps += 1

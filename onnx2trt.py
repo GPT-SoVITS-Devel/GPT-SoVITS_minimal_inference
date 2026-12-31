@@ -292,6 +292,9 @@ def get_precision_flags(model_name, onnx_path, gpu_caps, user_precision):
             print(f"  [Warn] {model_name}: INT8 not supported on this GPU. Using FP16.")
             return ["--fp16"], "FP16"
 
+    if user_precision == "fp32":
+        return [], "FP32 (ONNX precision)"
+
     if user_precision == "fp16":
         return ["--fp16"], "FP16"
 
@@ -423,6 +426,42 @@ def patch_gpt_step_shapes(shape_dict, max_len):
     return patched
 
 
+def patch_myelin_sovits_output(onnx_path, tmp_dir):
+    """Expose /dec/conv_post/Conv output as an extra graph output.
+
+    Works around a TensorRT 10.x Myelin CHECK_EQ(dim_count(), stride_order().size()) failure
+    when sovits.onnx has a dynamic pred_semantic dimension.
+    """
+    try:
+        import copy
+        import onnx
+    except Exception:
+        return None
+    try:
+        model = onnx.load(onnx_path)
+        target_node = None
+        for node in model.graph.node:
+            name = getattr(node, "name", "") or ""
+            if node.op_type == "Conv" and (name == "/dec/conv_post/Conv" or name.endswith("/dec/conv_post/Conv")):
+                target_node = node
+                break
+        if target_node is None:
+            return None
+        tensor_name = target_node.output[0]
+        if any(o.name == tensor_name for o in model.graph.output):
+            return onnx_path
+        audio_output = next((o for o in model.graph.output if o.name == "audio"), model.graph.output[0])
+        vi = copy.deepcopy(audio_output)
+        vi.name = tensor_name
+        model.graph.output.append(vi)
+        out_path = os.path.join(tmp_dir, os.path.basename(onnx_path).replace(".onnx", "_myelinfix.onnx"))
+        onnx.save(model, out_path)
+        return out_path
+    except Exception as e:
+        print(f"  [Warn] Myelin workaround patch failed: {e}")
+        return None
+
+
 def process_directory(input_dir, output_dir, precision="auto", workspace_mb=2048,
                       shape_profile="auto", opt_level=None, timing_cache=None):
     # 设置环境变量优化显存占用
@@ -526,6 +565,30 @@ def process_directory(input_dir, output_dir, precision="auto", workspace_mb=2048
             env = os.environ.copy()
             env.setdefault("CUDA_MODULE_LOADING", "LAZY")
             result = subprocess.run(cmd, capture_output=True, text=True, timeout=3600, env=env)
+            if result.returncode != 0 and "sovits" in filename:
+                combined = (result.stdout or "") + (result.stderr or "")
+                myelin_fail = (
+                    "MyelinCheckException" in combined
+                    or "Could not find any implementation" in combined
+                    or result.returncode in (-11, -6)
+                )
+                if myelin_fail:
+                    import tempfile
+                    patch_dir = tempfile.mkdtemp(prefix="onnx2trt_myelin_")
+                    try:
+                        patched_path = patch_myelin_sovits_output(onnx_path, patch_dir)
+                        if patched_path and patched_path != onnx_path:
+                            print("  [Retry] Myelin error detected; exposing /dec/conv_post output and retrying...")
+                            cmd = build_trtexec_cmd(
+                                patched_path, engine_path, model_key, precision_flags,
+                                workspace_mb=workspace_mb, opt_level=opt_level,
+                                timing_cache=cache_path, shape_dict=shape_dict,
+                            )
+                            cmd[0] = trtexec_path
+                            print(f"  Command: {' '.join(cmd)}")
+                            result = subprocess.run(cmd, capture_output=True, text=True, timeout=3600, env=env)
+                    finally:
+                        shutil.rmtree(patch_dir, ignore_errors=True)
             if result.returncode == 0:
                 engine_size = os.path.getsize(engine_path) / (1024 * 1024)
                 results.append((filename, "OK", f"{precision_label} ({engine_size:.1f}MB)"))
@@ -579,6 +642,7 @@ if __name__ == "__main__":
         epilog="""
 Precision modes:
   auto  - Auto-detect: QDQ models → INT8, others → FP16 (default)
+  fp32  - Do not pass --fp16: keep ONNX graph precision (pure FP32 for FP32 ONNX, highest quality)
   fp16  - Force FP16 for all models
   int8  - QDQ models → INT8+FP16, non-QDQ → FP16
   fp8   - FP8+FP16 (requires Ada/Hopper GPU, CC >= 8.9)
@@ -608,7 +672,7 @@ Examples:
     )
     parser.add_argument("--input_dir", required=True, help="Directory containing ONNX models")
     parser.add_argument("--output_dir", required=True, help="Output directory for TRT engines")
-    parser.add_argument("--precision", default="auto", choices=["auto", "fp16", "int8", "fp8"],
+    parser.add_argument("--precision", default="auto", choices=["auto", "fp32", "fp16", "int8", "fp8"],
                         help="Precision mode (default: auto)")
     parser.add_argument("--workspace", type=int, default=2048, help="Workspace size in MB (default: 2048)")
     parser.add_argument("--shape_profile", default="fitted", choices=["auto", "small", "fitted", "medium", "large"],

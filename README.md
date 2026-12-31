@@ -246,7 +246,7 @@ docker run -d \
 
 ##### TensorRT (NVIDIA GPU only)
 
-The GPU image already includes the TensorRT 10.14.1 runtime libraries, `trtexec`, builder resource and Python bindings (CUDA 13.0, requires NVIDIA driver >= 580, supports Turing through Blackwell: sm_75/80/86/89/90/100/103/120; copied from `nvcr.io/nvidia/tensorrt:25.11-py3` at build time without keeping the full CUDA toolkit). Set `API_SERVER=trt` to start the TRT API:
+The GPU image already includes the TensorRT 10.16.1 runtime libraries, `trtexec`, builder resource and Python bindings (requires NVIDIA driver >= 580, supports Turing through Blackwell: sm_75/80/86/89/90/100/103/120; copied from `nvcr.io/nvidia/tensorrt:26.04-py3` at build time without keeping the full CUDA toolkit). Set `API_SERVER=trt` to start the TRT API:
 
 ```bash
 docker run -d \
@@ -305,7 +305,7 @@ After exporting ONNX as above, compile it to TensorRT engines (the container run
   --output /path/to/onnx_export/my_voice_trt
 ```
 
-Optional flags: `--precision` (`auto`/`fp16`/`int8`/`fp8`, default `auto`), `--shape_profile` (`auto`/`small`/`fitted`/`medium`/`large`, default `fitted`), `--workspace` (default 2048 MB), `--opt_level`, `--image` (default `ghcr.io/stonebeta/GPT-SoVITS_minimal_inference:latest`; pass `gpt-sovits-gpu:latest` for a locally built image), and `--help` for the full usage.
+Optional flags: `--precision` (`auto`/`fp32`/`fp16`/`int8`/`fp8`, default `auto`; `fp32` omits `--fp16` and follows ONNX graph precision for best quality), `--shape_profile` (`auto`/`small`/`fitted`/`medium`/`large`, default `fitted`), `--workspace` (default 2048 MB), `--opt_level`, `--image` (default `ghcr.io/stonebeta/GPT-SoVITS_minimal_inference:latest`; pass `gpt-sovits-gpu:latest` for a locally built image), and `--help` for the full usage.
 
 > Note: The script mounts the ONNX directory read-only and the engine output directory read-write, and adjusts output ownership to the current user. After compilation, mount the output directory at `/app/onnx_export`, set `trt_path` in `voices.json`, and start the GPU image with `API_SERVER=trt`. TensorRT engines are tied to the GPU architecture, CUDA and TensorRT versions; recompile when hardware or environment changes.
 
@@ -332,7 +332,7 @@ docker build -f docker/Dockerfile -t gpt-sovits-gpu:latest .
 docker build -f docker/Dockerfile-cpu -t gpt-sovits-cpu:latest .
 ```
 
-> Note: The GPU image is built in multiple stages on top of `python:3.11-slim-bookworm`, copying only the TensorRT 10.14.1 runtime libraries, `trtexec`, builder resource and Python bindings from `nvcr.io/nvidia/tensorrt:25.11-py3`. The NGC image is pulled once at build time as the file source (it does not end up in the final image).
+> Note: The GPU image is built in multiple stages on top of `python:3.11-slim-bookworm`, copying only the TensorRT 10.16.1 runtime libraries, `trtexec`, builder resource and Python bindings from `nvcr.io/nvidia/tensorrt:26.04-py3`. The NGC image is pulled once at build time as the file source (it does not end up in the final image).
 
 ---
 

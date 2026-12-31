@@ -34,7 +34,7 @@ class GPTSoVITS_TRT_Streaming_Inference(GPTSoVITS_TRT_Inference):
     """Subclass of TRT Inference to provide a true token-level streaming generator."""
     
     def infer_stream(self, ref_wav_path, prompt_text, prompt_lang, text, text_lang,
-                     top_k=5, temperature=1.0, noise_scale=0.5, speed=1.0, chunk_length=24, pause_length=0.3):
+                     top_k=5, top_p=1.0, temperature=1.0, noise_scale=0.35, speed=1.0, chunk_length=24, pause_length=0.3):
 
         mute_matrix_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "GPT_SoVITS/pretrained_models/gpts1_mute_emb_sim_matrix.pt")
         mute_matrix = torch.load(mute_matrix_path, map_location=self.device) if os.path.exists(mute_matrix_path) else None
@@ -85,7 +85,7 @@ class GPTSoVITS_TRT_Streaming_Inference(GPTSoVITS_TRT_Inference):
             
             for seg_idx, seg in enumerate(segments):
                 # Text Segment
-                phones2, bert2, norm_text2 = self.get_phones_and_bert(seg, text_lang, self.version)
+                phones2, bert2, norm_text2 = self.get_phones_and_bert(seg, text_lang, self.version, default_lang=prompt_lang)
                 bert = torch.cat([bert1, bert2], dim=1)[None, :, :].to(self.precision)
                 all_phoneme_ids = torch.tensor(phones1 + phones2, dtype=torch.int64, device=self.device)[None, :]
                 all_phoneme_len = torch.tensor([all_phoneme_ids.shape[1]], dtype=torch.int64, device=self.device)
@@ -105,7 +105,7 @@ class GPTSoVITS_TRT_Streaming_Inference(GPTSoVITS_TRT_Inference):
                 x_len = gpt_enc_out["x_len"]
                 y_len = gpt_enc_out["y_len"]
 
-                current_samples = sample_topk(topk_values, topk_indices, temperature=temperature).to(self.device)
+                current_samples = sample_topk(topk_values, topk_indices, temperature=temperature, top_p=top_p, top_k=top_k).to(self.device)
                 prompt_semantic_gpu = prompt_semantic.to(self.device)
                 
                 # GPT Step Setup
@@ -177,7 +177,7 @@ class GPTSoVITS_TRT_Streaming_Inference(GPTSoVITS_TRT_Inference):
                     }, outputs=step_outputs, sync=False)
                     
                     topk_v, topk_i = step_out["topk_values"].detach().cpu(), step_out["topk_indices"].detach().cpu()
-                    current_samples = sample_topk(topk_v, topk_indices=topk_i, temperature=temperature).to(self.device)
+                    current_samples = sample_topk(topk_v, topk_indices=topk_i, temperature=temperature, top_p=top_p, top_k=top_k).to(self.device)
                     
                     if current_samples[0, 0] == 1024: break
                     
@@ -327,9 +327,10 @@ async def text_to_speech(request: SpeechRequest):
     
     speed = request.speed if request.speed is not None else defaults.get("speed", 1.0)
     top_k = request.top_k if request.top_k is not None else defaults.get("top_k", 5)
+    top_p = request.top_p if request.top_p is not None else defaults.get("top_p", 1.0)
     temperature = request.temperature if request.temperature is not None else defaults.get("temperature", 1.0)
     pause_length = request.pause_length if request.pause_length is not None else defaults.get("pause_length", 0.3)
-    noise_scale = request.noise_scale if request.noise_scale is not None else defaults.get("noise_scale", 0.5)
+    noise_scale = request.noise_scale if request.noise_scale is not None else defaults.get("noise_scale", 0.35)
     
     ref_audio = request.ref_audio or voice_config.get("ref_audio")
     ref_text = request.ref_text or voice_config.get("ref_text")
@@ -353,7 +354,7 @@ async def text_to_speech(request: SpeechRequest):
             abs_ref_audio = ref_audio if os.path.isabs(ref_audio) else os.path.join(cwd, ref_audio)
             gen = engine.infer_stream(
                 ref_wav_path=abs_ref_audio, prompt_text=ref_text, prompt_lang=ref_lang,
-                text=request.input, text_lang=request.text_lang, top_k=top_k,
+                text=request.input, text_lang=request.text_lang, top_k=top_k, top_p=top_p,
                 temperature=temperature, speed=speed, noise_scale=noise_scale, 
                 chunk_length=request.chunk_length, pause_length=pause_length
             )

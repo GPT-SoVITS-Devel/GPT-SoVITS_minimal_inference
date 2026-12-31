@@ -242,7 +242,7 @@ docker run -d \
 
 ##### TensorRT（仅 NVIDIA GPU）
 
-GPU 镜像已包含 TensorRT 10.14.1 运行库、`trtexec`、builder resource 与 Python 绑定（CUDA 13.0，需 NVIDIA 驱动 >= 580，支持 Turing ~ Blackwell：sm_75/80/86/89/90/100/103/120；构建时从 `nvcr.io/nvidia/tensorrt:25.11-py3` 复制，不保留完整 CUDA toolkit）。设置 `API_SERVER=trt` 启动 TRT API：
+GPU 镜像已包含 TensorRT 10.16.1 运行库、`trtexec`、builder resource 与 Python 绑定（需 NVIDIA 驱动 >= 580，支持 Turing ~ Blackwell：sm_75/80/86/89/90/100/103/120；构建时从 `nvcr.io/nvidia/tensorrt:26.04-py3` 复制，不保留完整 CUDA toolkit）。设置 `API_SERVER=trt` 启动 TRT API：
 
 ``` bash
 docker run -d \
@@ -301,7 +301,7 @@ docker run -d \
   --output /path/to/onnx_export/my_voice_trt
 ```
 
-可选参数：`--precision`（`auto`/`fp16`/`int8`/`fp8`，默认 `auto`）、`--shape_profile`（`auto`/`small`/`fitted`/`medium`/`large`，默认 `fitted`）、`--workspace`（默认 2048 MB）、`--opt_level`、`--image`（默认 `ghcr.io/stonebeta/GPT-SoVITS_minimal_inference:latest`；使用本地构建的镜像可传 `gpt-sovits-gpu:latest`），`--help` 查看全部说明。
+可选参数：`--precision`（`auto`/`fp32`/`fp16`/`int8`/`fp8`，默认 `auto`；`fp32` 不启用 `--fp16`，按 ONNX 图精度编译，音质最好）、`--shape_profile`（`auto`/`small`/`fitted`/`medium`/`large`，默认 `fitted`）、`--workspace`（默认 2048 MB）、`--opt_level`、`--image`（默认 `ghcr.io/stonebeta/GPT-SoVITS_minimal_inference:latest`；使用本地构建的镜像可传 `gpt-sovits-gpu:latest`），`--help` 查看全部说明。
 
 > 说明：脚本会自动挂载 ONNX 目录（只读）与引擎输出目录，并将产物属主调整为当前用户。编译完成后将输出目录挂载到 `/app/onnx_export`，在 `voices.json` 中配置 `trt_path` 后用 GPU 镜像（`API_SERVER=trt`）启动即可。TensorRT 引擎与 GPU 架构、CUDA 和 TensorRT 版本绑定，换硬件或升级环境后需重新编译。
 
@@ -328,7 +328,7 @@ docker build -f docker/Dockerfile -t gpt-sovits-gpu:latest .
 docker build -f docker/Dockerfile-cpu -t gpt-sovits-cpu:latest .
 ```
 
-> 说明：GPU 镜像采用多阶段构建，运行镜像基于 `python:3.11-slim-bookworm`，仅从 `nvcr.io/nvidia/tensorrt:25.11-py3` 复制 TensorRT 10.14.1 运行库、`trtexec`、builder resource 与 Python 绑定；构建时会拉取一次 NGC 镜像作为文件来源（不进入最终镜像）。
+> 说明：GPU 镜像采用多阶段构建，运行镜像基于 `python:3.11-slim-bookworm`，仅从 `nvcr.io/nvidia/tensorrt:26.04-py3` 复制 TensorRT 10.16.1 运行库、`trtexec`、builder resource 与 Python 绑定；构建时会拉取一次 NGC 镜像作为文件来源（不进入最终镜像）。
 
 ---
 
