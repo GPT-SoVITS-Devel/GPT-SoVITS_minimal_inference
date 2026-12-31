@@ -329,6 +329,7 @@ def hparams_to_dict(hp):
 
 def export_onnx(args):
     torch.set_grad_enabled(False)
+    torch.manual_seed(42)
     device = "cpu" # Export on CPU usually safer for dynamic axes
 
     # 初始化校验器（如果启用）
